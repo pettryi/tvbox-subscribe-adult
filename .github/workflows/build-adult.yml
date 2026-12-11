@@ -8,6 +8,11 @@ on:
     # 北京时 06:20，错开主仓 05:30 的那一轮
     - cron: '20 22 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    # 只在改本 workflow 时自跑一次；产物提交不会触发（不在路径内，且带 [skip ci]）
+    paths:
+      - '.github/workflows/build-adult.yml'
 
 permissions:
   contents: write
