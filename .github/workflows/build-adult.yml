@@ -1,7 +1,7 @@
 name: 同步成人单仓订阅
 
-# 内容直接来自主仓 pettryi/yingshicang 的构建产物 adult.json（那边已经做完全量去重与三态测活），
-# 这里只负责搬运 + 校验 + 发布，所以 1 分钟内就能跑完，不用重复跑 20 分钟的构建。
+# 内容直接来自主仓 pettryi/yingshicang 的构建产物 adult.json（那边已做完全量去重与三态测活），
+# 这里只负责搬运 + 校验 + 发布，1 分钟内跑完，不重复跑 20 分钟的构建。
 
 on:
   schedule:
@@ -20,6 +20,7 @@ permissions:
 
 concurrency:
   group: adult-subscribe
+  # 改配置时连推多个提交，只跑最后一次，避免旧任务写坏产物
   cancel-in-progress: true
 
 jobs:
@@ -41,22 +42,36 @@ jobs:
       - name: 拉取并校验成人单仓（raw → jsDelivr → ghproxy 依次回退）
         run: node .github/scripts/sync-adult.mjs
 
+      # 产出一律先过校验：解析得动、sites 非空、每站有 key
+      - name: 提交前校验
+        run: |
+          node -e "
+          const fs=require('fs');
+          const t=fs.readFileSync('site/adult.json','utf8');
+          const j=JSON.parse(t);
+          if(!Array.isArray(j.sites)||j.sites.length===0) throw new Error('sites 为空');
+          const bad=j.sites.filter(s=>!s||!s.key);
+          if(bad.length) throw new Error('有 '+bad.length+' 个站点缺 key');
+          fs.writeFileSync('site/adult.json', JSON.stringify(j,null,2));
+          fs.writeFileSync('adult.json', JSON.stringify(j,null,2));
+          console.log('校验通过，站点 '+j.sites.length+' 个，'+fs.statSync('site/adult.json').size+' 字节');
+          "
+
       - name: 写摘要
         if: always()
         run: |
-          if [ -f site/adult.json ]; then
-            node -e "const j=require('./site/adult.json');console.log('## 成人单仓同步\\n- 站点数：'+j.sites.length)" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f adult.json ]; then
+            node -e "const j=require('./adult.json');console.log('## 成人单仓同步\\n- 站点数：'+j.sites.length)" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo '## 成人单仓同步\n- 未获取到产物，已保留旧文件' >> "$GITHUB_STEP_SUMMARY"
+            printf '## 成人单仓同步\n- 未获取到产物，已保留旧文件\n' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: 提交产物到 main
         continue-on-error: true
         run: |
-          if [ ! -f site/adult.json ]; then echo "没有新产物，跳过提交"; exit 0; fi
+          if [ ! -f adult.json ]; then echo "没有新产物，跳过提交"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          cp site/adult.json adult.json
           git add adult.json
           if git diff --staged --quiet; then echo "成人单仓无变化"; exit 0; fi
           git commit -m "chore: 自动同步成人单仓 subscribe [skip ci]"
@@ -70,7 +85,6 @@ jobs:
 
       # 兜底：Pages 没开时，raw.githubusercontent.com/.../gh-pages/adult.json 也能用
       - name: 发布到 gh-pages 分支
-        if: hashFiles('site/adult.json') != ''
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -83,19 +97,16 @@ jobs:
 
       # 以下三步需要仓库 Settings → Pages 里 Source 选过 “GitHub Actions”
       - name: 启用 Pages
-        if: hashFiles('site/adult.json') != ''
         uses: actions/configure-pages@v5
         continue-on-error: true
         with:
           enablement: true
 
       - uses: actions/upload-pages-artifact@v3
-        if: hashFiles('site/adult.json') != ''
         continue-on-error: true
         with:
           path: site
 
       - uses: actions/deploy-pages@v4
         id: deployment
-        if: hashFiles('site/adult.json') != ''
         continue-on-error: true
