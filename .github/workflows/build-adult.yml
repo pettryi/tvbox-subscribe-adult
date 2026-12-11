@@ -1,16 +1,15 @@
-name: 生成成人单仓订阅
+name: 同步成人单仓订阅
 
-# 复用主仓 pettryi/yingshicang 的完整构建链（去重、三态测活、衰减、熔断），
-# 只把其中的 adult.json 取出来发布，不碰仓库里已有的 subscribe.json。
+# 内容直接来自主仓 pettryi/yingshicang 的构建产物 adult.json（那边已经做完全量去重与三态测活），
+# 这里只负责搬运 + 校验 + 发布，所以 1 分钟内就能跑完，不用重复跑 20 分钟的构建。
 
 on:
   schedule:
-    # 北京时 06:20，错开主仓 05:30 的那一轮
+    # 每天 UTC 22:20 = 北京时 06:20，错开主仓 05:30 那一轮
     - cron: '20 22 * * *'
   workflow_dispatch:
   push:
     branches: [main]
-    # 只在改本 workflow 时自跑一次；产物提交不会触发（不在路径内，且带 [skip ci]）
     paths:
       - '.github/workflows/build-adult.yml'
 
@@ -24,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  sync:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -35,55 +34,32 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 检出主仓构建逻辑
-        uses: actions/checkout@v4
-        with:
-          repository: pettryi/yingshicang
-          path: ysc
-          fetch-depth: 1
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: 安装依赖
-        working-directory: ysc
-        run: npm install --no-audit --no-fund
+      - name: 拉取并校验成人单仓（raw → jsDelivr → ghproxy 依次回退）
+        run: node .github/scripts/sync-adult.mjs
 
-      - name: 构建（含全量测活，约 15-20 分钟）
-        working-directory: ysc
-        env:
-          GITHUB_PAGES_URL: https://pettryi.github.io/tvbox-subscribe-adult
-        run: npm run build
-
-      - name: 取出成人单仓
-        run: |
-          set -e
-          mkdir -p site
-          cp ysc/dist/adult.json site/adult.json
-          cp ysc/dist/adult.json adult.json
-          node -e "const j=require('./site/adult.json');console.log('成人站数量', (j.sites||[]).length)"
-
-      - name: 构建报告写进 Actions 摘要
+      - name: 写摘要
         if: always()
         run: |
-          node -e "
-          const fs=require('fs');
-          let s;try{s=JSON.parse(fs.readFileSync('ysc/dist/status.json','utf8'));}catch(e){console.log('> 未找到 status.json');process.exit(0);}
-          const l=s.liveness||{},t=s.totals||{};
-          console.log('## 成人单仓构建报告');
-          console.log('站点：原始 '+(t.rawSites??'-')+' → 全量 '+(t.fullSites??'-')+'，成人专区 '+(t.adultSites??'-'));
-          console.log('测活：alive '+(l.alive??0)+' / dead '+(l.dead??0)+' / uncertain '+(l.uncertain??0)+' / 无法探测 '+(l.unresolved??0));
-          " >> "$GITHUB_STEP_SUMMARY" || true
+          if [ -f site/adult.json ]; then
+            node -e "const j=require('./site/adult.json');console.log('## 成人单仓同步\\n- 站点数：'+j.sites.length)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '## 成人单仓同步\n- 未获取到产物，已保留旧文件' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: 提交产物到 main
         continue-on-error: true
         run: |
+          if [ ! -f site/adult.json ]; then echo "没有新产物，跳过提交"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp site/adult.json adult.json
           git add adult.json
           if git diff --staged --quiet; then echo "成人单仓无变化"; exit 0; fi
-          git commit -m "chore: 自动更新成人单仓 subscribe [skip ci]"
+          git commit -m "chore: 自动同步成人单仓 subscribe [skip ci]"
           for i in 1 2 3 4 5; do
             git fetch origin main || true
             git rebase --autostash origin/main || git rebase --abort || true
@@ -92,8 +68,9 @@ jobs:
           done
           echo "::warning::产物提交失败，不影响 gh-pages 发布"
 
-      # 兜底：即使 Pages 没开，raw.githubusercontent.com/.../gh-pages/adult.json 也能用
+      # 兜底：Pages 没开时，raw.githubusercontent.com/.../gh-pages/adult.json 也能用
       - name: 发布到 gh-pages 分支
+        if: hashFiles('site/adult.json') != ''
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -106,16 +83,19 @@ jobs:
 
       # 以下三步需要仓库 Settings → Pages 里 Source 选过 “GitHub Actions”
       - name: 启用 Pages
+        if: hashFiles('site/adult.json') != ''
         uses: actions/configure-pages@v5
         continue-on-error: true
         with:
           enablement: true
 
       - uses: actions/upload-pages-artifact@v3
+        if: hashFiles('site/adult.json') != ''
         continue-on-error: true
         with:
           path: site
 
       - uses: actions/deploy-pages@v4
         id: deployment
+        if: hashFiles('site/adult.json') != ''
         continue-on-error: true
